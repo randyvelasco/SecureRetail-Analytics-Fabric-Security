@@ -15,37 +15,67 @@ A portfolio project demonstrating dynamic row-level security (RLS) and object-le
 
 ## Architecture
 
-```text
-Silver tables
-  - silver_sales
-  - silver_products
-  - silver_customers
-  - silver_regions
-  - silver_dates
-  - silver_user_region
-        |
-        v
-Gold analytical tables
-  - gold_fact_sales
-  - gold_dim_date
-  - gold_dim_product
-  - gold_dim_customer
-  - gold_dim_region
-        |
-        v
-Microsoft Fabric Direct Lake semantic model
-  sm_secure_retail
-        |
-        +-- Retail Dynamic RLS
-        |     USERPRINCIPALNAME() + silver_user_region mapping
-        |     OLS: Email, Phone, Cost = None
-        |
-        +-- Executive Access
-              All nine regions
-              OLS: Email, Phone, Cost = Read
+The diagram separates the **semantic-model security path** from the **direct Lakehouse access path**. RLS and OLS are enforced in the semantic model; Lakehouse permissions are a separate access boundary.
+
+```mermaid
+flowchart TB
+    subgraph DATA["Fabric Lakehouse — SecureRetail Lakehouse"]
+        SILVER["Silver tables<br/>sales, products, customers,<br/>regions, dates"]
+        MAP["silver_user_region<br/>user-to-RegionKey mapping"]
+        GOLD["Gold tables<br/>fact_sales, dim_date,<br/>dim_product, dim_customer,<br/>dim_region"]
+        SILVER --> GOLD
+    end
+
+    subgraph MODEL["Semantic model — sm_secure_retail (Direct Lake)"]
+        IDENTITY["Workspace identity<br/>source connection"]
+        RLS["Dynamic RLS<br/>USERPRINCIPALNAME()<br/>matched to silver_user_region"]
+        OLS["Object-level security<br/>Email, Phone, Cost"]
+        RETAIL["Retail Dynamic RLS<br/>assigned regional scope<br/>protected columns: None"]
+        EXEC["Executive Access<br/>all 9 regions<br/>protected columns: Read"]
+        GOLD --> IDENTITY
+        IDENTITY --> RLS
+        MAP --> RLS
+        RLS --> RETAIL
+        RLS --> EXEC
+        RETAIL --> OLS
+        EXEC --> OLS
+    end
+
+    subgraph CONSUMERS["Power BI report consumers"]
+        ANALYST["Analyst<br/>RegionKeys 1, 2, 3"]
+        MANAGERS["Regional managers<br/>Luzon 1–3 · Visayas 4–6<br/>Mindanao 7–9"]
+        EXECUSER["Executive<br/>RegionKeys 1–9"]
+    end
+
+    ANALYST --> RETAIL
+    MANAGERS --> RETAIL
+    EXECUSER --> EXEC
+
+    subgraph DIRECT["Separate direct-access boundary"]
+        LAKEACCESS["Direct Lakehouse Tables / Files<br/>and SQL analytics endpoint"]
+        RESULT["Consumer direct-access attempts<br/>reported restricted in tested scenarios"]
+        LAKEACCESS --> RESULT
+    end
+
+    ANALYST -. "direct access test" .-> LAKEACCESS
+    MANAGERS -. "direct access test" .-> LAKEACCESS
+    EXECUSER -. "direct access test" .-> LAKEACCESS
+
+    classDef security fill:#e8f1ff,stroke:#3973ac,color:#16324f
+    classDef consumer fill:#f3f3f3,stroke:#777,color:#222
+    class RLS,OLS,RETAIL,EXEC security
+    class ANALYST,MANAGERS,EXECUSER consumer
 ```
 
-The semantic model uses a workspace identity for its Direct Lake source connection. The workspace identity and `randy1` (Admin) remain in the Lakehouse OneLake `DefaultReader` role. The documented `DefaultReader` scope contains the five Gold tables and `silver_user_region`; `silver_user_access` was removed. The five consumer accounts were removed from the Lakehouse `DefaultReader` role.
+**How to read the diagram**
+
+- The semantic model reads the Gold tables through its configured workspace identity connection. The workspace identity and `randy1` (Admin) remain in the Lakehouse OneLake `DefaultReader` role.
+- The documented `DefaultReader` scope contains the five Gold tables plus `silver_user_region`; `silver_user_access` was removed.
+- Dynamic RLS matches the signed-in user's `USERPRINCIPALNAME()` to `silver_user_region` and filters by `RegionKey`.
+- The Analyst is mapped to RegionKeys **1, 2, and 3**. Regional managers are mapped to their respective three-region groups. The Executive has all nine regions.
+- OLS controls the protected `Email`, `Phone`, and `Cost` columns: None for the Retail Dynamic RLS role and Read for Executive Access.
+- The direct Lakehouse and SQL analytics endpoint path is separate from semantic-model RLS/OLS. The consumer access attempts shown as restricted are the outcomes reported for the tests documented in this repository; they are not a universal security guarantee.
+
 
 ## Data model snapshot
 
